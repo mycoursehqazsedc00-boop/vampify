@@ -2656,7 +2656,11 @@ if CreateFrame then
             GameTooltip:SetOwner(this, "ANCHOR_LEFT")
             GameTooltip:AddLine("Report " .. V.normalizeScope(V.tipScope))
             GameTooltip:AddLine("Left-click: send summary to raid/party (or local if solo).", 0.8, 0.8, 0.8, 1)
-            GameTooltip:AddLine("Right-click: print summary locally.", 0.8, 0.8, 0.8, 1)
+            if MenuUtil and type(MenuUtil.CreateContextMenu) == "function" then
+                GameTooltip:AddLine("Right-click: choose channel or copy to clipboard.", 0.8, 0.8, 0.8, 1)
+            else
+                GameTooltip:AddLine("Right-click: print summary locally.", 0.8, 0.8, 0.8, 1)
+            end
             GameTooltip:Show()
         end)
         tip.vfReportBtn:SetScript("OnLeave", function()
@@ -2668,7 +2672,21 @@ if CreateFrame then
             if not VampifyReport then return end
             local scope = V.normalizeScope(V.tipScope)
             if arg1 == "RightButton" then
-                VampifyReport("self", scope)
+                if MenuUtil and type(MenuUtil.CreateContextMenu) == "function" then
+                    MenuUtil.CreateContextMenu(this, function(_, rootDescription)
+                        rootDescription:CreateButton("Auto (Raid / Party)", function() VampifyReport("auto", scope) end)
+                        rootDescription:CreateButton("Say", function() VampifyReport("say", scope) end)
+                        rootDescription:CreateButton("Party", function() VampifyReport("party", scope) end)
+                        rootDescription:CreateButton("Raid", function() VampifyReport("raid", scope) end)
+                        rootDescription:CreateButton("Guild", function() VampifyReport("guild", scope) end)
+                        rootDescription:CreateButton("Local Chat", function() VampifyReport("self", scope) end)
+                        if type(CopyToClipboard) == "function" then
+                            rootDescription:CreateButton("Copy to Clipboard", function() VampifyReport("copy", scope) end)
+                        end
+                    end)
+                else
+                    VampifyReport("self", scope)
+                end
             else
                 VampifyReport("auto", scope)
             end

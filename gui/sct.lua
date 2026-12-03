@@ -62,8 +62,8 @@ if CreateFrame then
     local slots = {}
     local freeStack, freeTop = {}, 0
     for i = 1, POOL_MAX do
-        slots[i] = { active = false, fs = nil, t = 0, dur = DUR_FALLBACK, dx = 0, dy0 = 0,
-                     alphaMul = 1, crit = false, base = 16 }
+        slots[i] = { active = false, fs = nil, t = 0, startedAt = 0, dur = DUR_FALLBACK, dx = 0, dy0 = 0,
+                     alphaMul = 1, crit = false, base = 16, animGroup = nil }
         freeTop = freeTop + 1
         freeStack[freeTop] = i
     end
@@ -210,6 +210,58 @@ if CreateFrame then
         end
     end
 
+    -- Push a slot back onto the free stack once its number has fully faded.
+    local function release(i)
+        freeTop = freeTop + 1
+        freeStack[freeTop] = i
+    end
+
+    -- Lazily build a reusable ClassicAPI C++ AnimationGroup on slot i (zero per-spawn allocation,
+    -- zero per-frame Lua OnUpdate while numbers are in flight).
+    local function ensureAnim(s, i)
+        if s.animGroup ~= nil then
+            return s.animGroup or nil
+        end
+        if not (s.fs and type(s.fs.CreateAnimationGroup) == "function") then
+            s.animGroup = false
+            return nil
+        end
+        local ok, ag = pcall(s.fs.CreateAnimationGroup, s.fs)
+        if not ok or not ag or type(ag.CreateAnimation) ~= "function" then
+            s.animGroup = false
+            return nil
+        end
+        local move   = ag:CreateAnimation("Translation")
+        local fade   = ag:CreateAnimation("Alpha")
+        local grow   = ag:CreateAnimation("Scale")
+        local shrink = ag:CreateAnimation("Scale")
+        if not (move and fade and grow and shrink
+                and move.SetOffset and fade.SetFromAlpha and fade.SetToAlpha
+                and grow.SetScaleFrom and grow.SetScaleTo and grow.SetOrigin) then
+            s.animGroup = false
+            return nil
+        end
+        move:SetOrder(1)
+        fade:SetOrder(1)
+        grow:SetOrder(1)
+        grow:SetOrigin("CENTER", 0, 0)
+        shrink:SetOrder(1)
+        shrink:SetOrigin("CENTER", 0, 0)
+        ag:SetScript("OnFinished", function()
+            if s.active then
+                s.active = false
+                s.fs:Hide()
+                release(i)
+            end
+        end)
+        s.animGroup      = ag
+        s.animMove       = move
+        s.animFade       = fade
+        s.animCritGrow   = grow
+        s.animCritShrink = shrink
+        return ag
+    end
+
     -- Pop a free slot off the LIFO stack -- O(1), no table.remove/table.getn. Only when the stack
     -- is empty (all 20 numbers in flight at once) does this fall back to an O(n) scan, and even
     -- then it picks the oldest-active slot: closest to fading out anyway, so recycling it is the
@@ -221,17 +273,15 @@ if CreateFrame then
             freeTop = freeTop - 1
             return i
         end
-        local oldest, oldestT = 1, -1
+        local oldest, oldestStart = 1, nil
         for i = 1, POOL_MAX do
-            if slots[i].t > oldestT then oldestT = slots[i].t; oldest = i end
+            local st = slots[i].startedAt or 0
+            if not oldestStart or st < oldestStart then
+                oldestStart = st
+                oldest = i
+            end
         end
         return oldest
-    end
-
-    -- Push a slot back onto the free stack once its number has fully faded.
-    local function release(i)
-        freeTop = freeTop + 1
-        freeStack[freeTop] = i
     end
 
     -- The one shared animation driver for every active number. Attached on the first spawn,
@@ -300,10 +350,12 @@ if CreateFrame then
         local s = slots[i]
         local fs = ensureFs(i)
 
-        s.active = true
-        s.t      = 0
-        s.dur    = sct.duration or DUR_FALLBACK
-        s.rise   = riseHeight()
+        if s.animGroup and s.animGroup ~= false then s.animGroup:Stop() end
+        s.active    = true
+        s.t         = 0
+        s.startedAt = GetTime and GetTime() or 0
+        s.dur       = sct.duration or DUR_FALLBACK
+        s.rise      = riseHeight()
 
         spawnCounter = spawnCounter + 1
         -- Stagger scales with the rise: a taller column gets proportionally wider lanes and bigger
@@ -341,12 +393,49 @@ if CreateFrame then
         else
             fs:SetText("+"..amount)
         end
-        fs:ClearAllPoints()
-        fs:SetPoint("CENTER", anchor, "CENTER", s.dx, 0)
-        fs:SetAlpha(1 * s.alphaMul)
-        fs:Show()
+        local ag = ensureAnim(s, i)
+        if ag then
+            -- ClassicAPI C++ AnimationGroup path: zero per-frame Lua OnUpdate while flying.
+            local rise = s.crit and (s.rise * 0.25) or s.rise
+            fs:ClearAllPoints()
+            fs:SetPoint("CENTER", anchor, "CENTER", s.dx, s.dy0)
+            fs:SetAlpha(s.alphaMul)
+            fs:Show()
 
-        anchor:SetScript("OnUpdate", onUpdate)
+            s.animMove:SetOffset(0, rise - s.dy0)
+            s.animMove:SetDuration(s.dur)
+            s.animFade:SetFromAlpha(s.alphaMul)
+            s.animFade:SetToAlpha(0)
+            s.animFade:SetDuration(s.dur)
+            if s.crit then
+                local popRatio = CRIT_MAX / CRIT_MIN
+                s.animCritGrow:SetStartDelay(0)
+                s.animCritGrow:SetScaleFrom(1, 1)
+                s.animCritGrow:SetScaleTo(popRatio, popRatio)
+                s.animCritGrow:SetDuration(CRIT_GROW)
+                s.animCritShrink:SetStartDelay(CRIT_GROW)
+                s.animCritShrink:SetScaleFrom(popRatio, popRatio)
+                s.animCritShrink:SetScaleTo(1, 1)
+                s.animCritShrink:SetDuration(CRIT_SHRINK - CRIT_GROW)
+            else
+                s.animCritGrow:SetStartDelay(0)
+                s.animCritGrow:SetScaleFrom(1, 1)
+                s.animCritGrow:SetScaleTo(1, 1)
+                s.animCritGrow:SetDuration(0.01)
+                s.animCritShrink:SetStartDelay(0)
+                s.animCritShrink:SetScaleFrom(1, 1)
+                s.animCritShrink:SetScaleTo(1, 1)
+                s.animCritShrink:SetDuration(0.01)
+            end
+            ag:Play()
+        else
+            -- Vanilla 1.12 fallback: single shared OnUpdate driving active slots.
+            fs:ClearAllPoints()
+            fs:SetPoint("CENTER", anchor, "CENTER", s.dx, 0)
+            fs:SetAlpha(1 * s.alphaMul)
+            fs:Show()
+            anchor:SetScript("OnUpdate", onUpdate)
+        end
     end
 
     -- amount is the integer to show -- an accumulator crossing for real heals (core/model.lua),

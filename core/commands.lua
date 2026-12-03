@@ -954,37 +954,23 @@ if CreateFrame then
         end
     end)
 
-    f:SetScript("OnUpdate", function()
-        elapsed = elapsed + arg1
-        if elapsed < 0.25 then return end
-
+    local function onCoreTick(dt, nowT)
         -- The watchdog rides this throttle rather than owning a frame: it runs on its own slow
-        -- interval, and one OnUpdate handler is cheaper than two (a lesson from profiling a sibling
-        -- addon, where parallel per-window handlers tripled the call count).
-        local nowT = GetTime()
+        -- interval, and one ticker/OnUpdate handler is cheaper than two.
         if nowT >= nextCheck then
             nextCheck = nowT + WATCH_INTERVAL
             if nSources > 0 then runWatch() end
         end
 
-        -- nampower cannot be queried, only observed (see damage.lua). If the player has Vampirism
-        -- sources and has been in combat for a while without a single own-damage event, the
-        -- capture layer may be inert -- say so once, rather than displaying a confident zero.
-        --
-        -- This is a diagnosis made from SILENCE, and silence is weak evidence: being attacked while
-        -- feared, stunned, mounted or letting a pet tank produces exactly the same reading. Three
-        -- things bound it, all of them because it was a confident wrong answer without them:
-        --   * the timer counts ONE fight -- reset at combat end above, not a session-long sum;
-        --   * a SPELL_GO_SELF that has arrived (aoeAvailable) is positive proof that nampower is
-        --     loaded and its events are on, which makes the verdict provably false;
-        --   * the latch releases the moment a damage event does arrive, so a wrong verdict repairs
-        --     itself instead of keeping the bar hidden for the rest of the session.
+        -- If the player has Vampirism sources and has been in combat for a while without a single
+        -- own-damage event, the capture layer may be inert -- say so once, rather than displaying a
+        -- confident zero.
         if inertWarned and VampifyDamage.damageSeen() then
             inertWarned, combatSecs = false, 0
             -- Through applyVisibility, not a bare show(): a bar the USER hid must stay hidden.
             applyVisibility()
         elseif not inertWarned and nSources > 0 and UnitAffectingCombat and UnitAffectingCombat("player") then
-            combatSecs = combatSecs + elapsed
+            combatSecs = combatSecs + dt
             if combatSecs > 20 and not VampifyDamage.damageSeen()
                and not VampifyDamage.aoeAvailable() then
                 inertWarned = true
@@ -996,16 +982,35 @@ if CreateFrame then
         end
 
         -- Dev-only per-hit channel: closes a hit that never got a follow-up event (see
-        -- core/perhit.lua's PENDING_TIMEOUT) and drives its time-based flush. Rides this same
-        -- throttle rather than its own OnUpdate, for the same reason the watchdog above does.
+        -- core/perhit.lua's PENDING_TIMEOUT) and drives its time-based flush.
         if VampifyPerHit.isEnabled() then
-            VampifyPerHit.onTick(UnitHealth and UnitHealth("player"), nowT, elapsed)
+            VampifyPerHit.onTick(UnitHealth and UnitHealth("player"), nowT, dt)
         end
 
-        elapsed = 0
-        flushCoalesced(GetTime(), false)
+        flushCoalesced(nowT, false)
         VampifyDisplay.update()
-    end)
+    end
+
+    -- Prefer ClassicAPI C_Timer.NewTicker (4 Lua calls/sec instead of per-frame OnUpdate),
+    -- falling back to a throttled OnUpdate when ClassicAPI is absent.
+    if C_Timer and type(C_Timer.NewTicker) == "function" then
+        local lastTickAt = GetTime and GetTime() or 0
+        C_Timer.NewTicker(0.25, function()
+            local nowT = GetTime()
+            local dt = nowT - lastTickAt
+            if dt < 0 then dt = 0.25 end
+            lastTickAt = nowT
+            onCoreTick(dt, nowT)
+        end)
+    else
+        f:SetScript("OnUpdate", function()
+            elapsed = elapsed + arg1
+            if elapsed < 0.25 then return end
+            local dt = elapsed
+            elapsed = 0
+            onCoreTick(dt, GetTime())
+        end)
+    end
 end
 
 -- ---- slash commands ----------------------------------------------------------------------------
@@ -1156,10 +1161,12 @@ local function upgradeReport(p)
     end
 end
 
-local reportRowBuf, reportMergeBuf = {}, {}
+local reportRowBuf, reportMergeBuf, reportLinesBuf = {}, {}, {}
 
 local function sendReportLine(channel, line)
-    if channel == "SELF" or not SendChatMessage then
+    if channel == "COPY" then
+        table.insert(reportLinesBuf, line)
+    elseif channel == "SELF" or not SendChatMessage then
         print_(line)
     else
         SendChatMessage(line, channel)
@@ -1182,7 +1189,14 @@ function VampifyReport(channelArg, scopeArg)
     if sc ~= "session" and sc ~= "last" and sc ~= "lifetime" then sc = "session" end
 
     local targetChat = "SELF"
-    if ch == "auto" then
+    if ch == "copy" or ch == "clipboard" then
+        if type(CopyToClipboard) == "function" then
+            targetChat = "COPY"
+            VampifyConst.resetList(reportLinesBuf)
+        else
+            print_("report: CopyToClipboard requires ClassicAPI -- printing locally instead.")
+        end
+    elseif ch == "auto" then
         if GetNumRaidMembers and GetNumRaidMembers() > 0 then
             targetChat = "RAID"
         elseif GetNumPartyMembers and GetNumPartyMembers() > 0 then
@@ -1253,6 +1267,10 @@ function VampifyReport(channelArg, scopeArg)
         end
         sendReportLine(targetChat, "Top: " .. table.concat(parts, ", "))
     end
+    if targetChat == "COPY" then
+        CopyToClipboard(table.concat(reportLinesBuf, "\n"))
+        print_("report (" .. sc .. ") copied to clipboard.")
+    end
 end
 
 local function help()
@@ -1274,8 +1292,8 @@ local function help()
     print_("/vf exclude list         -- show excluded spells, built-in and runtime")
     print_("/vf perhit on|off|status -- per-hit debug export, default OFF, setting is saved")
     print_("/vf trace [on|off]       -- live per-hit debug trace in chat (no disk writes)")
-    print_("/vf report [say|party|raid|guild|self] [session|last|lifetime]")
-    print_("                         -- share Vampirism healing summary to chat")
+    print_("/vf report [say|party|raid|guild|self|copy] [session|last|lifetime]")
+    print_("                         -- share Vampirism healing summary to chat or clipboard")
     print_("/vf upgrade [pct]     -- how much of your healing is the floor, and whether one more"
            .." source or swapping your weakest one is worth more (default +1%)")
 end

@@ -8,7 +8,7 @@
 |---|---|---|
 | **Nampower** (`v4.6+`) | Outgoing damage/cast events (`SPELL_DAMAGE_EVENT_SELF`, `AUTO_ATTACK_SELF`, `SPELL_GO_SELF`), incoming/heal events (`*_OTHER`, `SPELL_HEAL_BY_*`), `GetNampowerVersion()`, `GetUnitGUID()`, `GetEquippedItems()` + `GetItemStatsField("spellID")` gear scan fast-path, and `GetSpellNameAndRankForId()` / `GetSpellRecField()` + `GetSpellIconTexture()` fallbacks | **Required** |
 | **SuperWoW** | Optional `UnitExists()` GUID lookup, `SpellInfo()` spell names & icons, and `ExportFile()` debug/watchdog/per-hit disk export | Optional |
-| **ClassicAPI** | Optional `UnitGUID()` fallback when SuperWoW and Nampower GUID APIs are absent | Optional |
+| **ClassicAPI** | Optional C++ `AnimationGroup` for SCT (zero per-frame Lua `OnUpdate`), `C_Timer.NewTicker` / `C_Timer.After`, `CopyToClipboard`, `MenuUtil.CreateContextMenu` (Report channel picker), `C_Item.RequestLoadItemDataByID` cache warmup, `C_Spell.GetSpellInfo(id, buf)` fallback, and `UnitGUID()` fallback | Optional |
 | **CombatHub** *(optional addon)* | Routes `VampifyDamageFrame` and `VampifyIncomingFrame` through a single shared combat event dispatcher (`capture\combathub.lua`) to eliminate duplicate combat-event overhead across addons | Optional |
 
 *(The addon automatically detects available client mods at runtime and falls back cleanly when optional mods are absent.)*
@@ -59,7 +59,7 @@
 | `/vf sctmove` | Reposition Vampify's free-floating SCT anchor |
 | `/vf source add <pct>` / `clear` | Add or clear manual Vampirism sources |
 | `/vf exclude add <id>` / `remove <id>` / `list` | Manage non-triggering spell exclusions |
-| `/vf report [say\|party\|raid\|guild\|self] [scope]` | Share a Vampirism healing summary to chat |
+| `/vf report [say\|party\|raid\|guild\|self\|copy] [scope]` | Share a Vampirism healing summary to chat or clipboard |
 | `/vf trace [on\|off]` | Toggle live per-hit debug trace in chat |
 | `/vf perhit on\|off\|status` | Per-hit debug export to `imports\vampify_perhit_*.txt` |
 | `/vf upgrade [pct]` | Evaluate adding a source vs. swapping your weakest source |

@@ -172,7 +172,14 @@ local function doScan()
             -- sits at zero sources forever while throwing an error every time gear changes.
             if not pcall(function() tip:SetHyperlink(bare) end) then emptyScan = true return end
             -- An uncached item renders nothing; SetHyperlink itself asks the server for it.
-            if tip:NumLines() == 0 then emptyScan = true end
+            -- When ClassicAPI is present, also call C_Item.RequestLoadItemDataByID to warm the cache.
+            if tip:NumLines() == 0 then
+                emptyScan = true
+                if C_Item and type(C_Item.RequestLoadItemDataByID) == "function" then
+                    local _, _, itemId = string.find(bare, "^item:(%d+)")
+                    if itemId then pcall(C_Item.RequestLoadItemDataByID, tonumber(itemId)) end
+                end
+            end
         end,
         readLines,
         getNampowerSlot)
@@ -223,18 +230,48 @@ end
 
 if CreateFrame then
     local f = CreateFrame("Frame", "VampifyDetectFrame")
+    local timerArmed = false
+    local scheduleScan
+
+    local function onDetectUpdate()
+        if not pending then
+            this:SetScript("OnUpdate", nil)
+            return
+        end
+        pending = pending + arg1
+        if pending < 0.2 then return end
+        pending = nil
+        if not doScan() then
+            pending = 0   -- uncached tooltip: try again shortly
+        else
+            this:SetScript("OnUpdate", nil)
+        end
+    end
+
+    local function runTimerScan()
+        timerArmed = false
+        if not doScan() then
+            scheduleScan()   -- uncached tooltip: try again shortly
+        end
+    end
+
+    scheduleScan = function()
+        if C_Timer and type(C_Timer.After) == "function" then
+            if not timerArmed then
+                timerArmed = true
+                C_Timer.After(0.2, runTimerScan)
+            end
+        else
+            pending = 0
+            f:SetScript("OnUpdate", onDetectUpdate)
+        end
+    end
+
     f:RegisterEvent("PLAYER_ENTERING_WORLD")
     f:RegisterEvent("UNIT_INVENTORY_CHANGED")
     f:SetScript("OnEvent", function()
         if event == "UNIT_INVENTORY_CHANGED" and arg1 ~= "player" then return end
         if not linksChanged() and event ~= "PLAYER_ENTERING_WORLD" then return end
-        pending = 0   -- coalesce bursts: parse on the next OnUpdate, not once per event
-    end)
-    f:SetScript("OnUpdate", function()
-        if not pending then return end
-        pending = pending + arg1
-        if pending < 0.2 then return end
-        pending = nil
-        if not doScan() then pending = 0 end   -- uncached tooltip: try again shortly
+        scheduleScan()   -- coalesce bursts: parse after 0.2s, zero idle OnUpdate
     end)
 end

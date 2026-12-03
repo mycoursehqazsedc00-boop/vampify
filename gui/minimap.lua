@@ -86,10 +86,11 @@ if CreateFrame then
         btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         btn:RegisterForDrag("LeftButton")
 
-        btn:SetScript("OnDragStart", function() this.isDragging = true end)
-        btn:SetScript("OnDragStop", function() this.isDragging = false end)
-        btn:SetScript("OnUpdate", function()
-            if not this.isDragging then return end
+        local function onDragUpdate()
+            if not this.isDragging then
+                this:SetScript("OnUpdate", nil)
+                return
+            end
             local mx, my = Minimap:GetCenter()
             local cx, cy = GetCursorPosition()
             local scale = Minimap:GetEffectiveScale()
@@ -101,6 +102,19 @@ if CreateFrame then
             local cfg = VampifyConfig.get()
             if cfg then cfg.mmAngle = angle end     -- persist live while dragging
             PlaceButton(angle)
+        end
+
+        btn:SetScript("OnDragStart", function()
+            this.isDragging = true
+            this:SetScript("OnUpdate", onDragUpdate)
+        end)
+        btn:SetScript("OnDragStop", function()
+            this.isDragging = false
+            this:SetScript("OnUpdate", nil)
+        end)
+        btn:SetScript("OnHide", function()
+            this.isDragging = false
+            this:SetScript("OnUpdate", nil)
         end)
 
         -- LEFT = display toggle, RIGHT = options.

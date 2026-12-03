@@ -186,6 +186,7 @@ end
 
 C._spellNames = {}
 C.spellNameSource = "none"
+local spellInfoBuf = {}   -- reusable buffer for ClassicAPI v1.24.3 C_Spell.GetSpellInfo(id, buf)
 
 function C.spellName(id)
     -- -1 is the aggregate's sentinel for auto attacks (VampifyAggregate.MELEE), which have no id.
@@ -211,6 +212,15 @@ function C.spellName(id)
         if ok and type(n) == "string" and n ~= "" then
             name = n
             C.spellNameSource = "nampower"
+        end
+    end
+
+    -- 3. ClassicAPI C_Spell.GetSpellInfo(id, buf) zero-allocation fallback.
+    if not name and C_Spell and type(C_Spell.GetSpellInfo) == "function" then
+        local ok, info = pcall(C_Spell.GetSpellInfo, id, spellInfoBuf)
+        if ok and type(info) == "table" and type(info.name) == "string" and info.name ~= "" then
+            name = info.name
+            C.spellNameSource = "ClassicAPI"
         end
     end
 
@@ -348,6 +358,14 @@ function C.spellIcon(id)
         if ok1 and type(iconId) == "number" and iconId > 0 then
             local ok2, tex = pcall(GetSpellIconTexture, iconId)
             if ok2 and type(tex) == "string" and tex ~= "" then icon = tex end
+        end
+    end
+
+    -- Fallback 3: ClassicAPI C_Spell.GetSpellInfo(id, buf) zero-allocation lookup (iconID is path).
+    if not icon and C_Spell and type(C_Spell.GetSpellInfo) == "function" then
+        local ok, info = pcall(C_Spell.GetSpellInfo, id, spellInfoBuf)
+        if ok and type(info) == "table" and type(info.iconID) == "string" and info.iconID ~= "" then
+            icon = info.iconID
         end
     end
 
