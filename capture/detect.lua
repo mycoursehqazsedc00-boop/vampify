@@ -23,21 +23,51 @@ local ITEM_SPELL_PCT = {
     [45424] = 5,
 }
 
+-- Known Turtle WoW permanent Vampirism enchant IDs (from tortoise-wow spell_template EffectMiscValue):
+--   3011: Enchant Bracer/Boots - Vampirism (+1%, spells 57146 / 57148)
+--   3012: Sigil of Leeching (+2% shoulder enchant, spell 57155)
+local ENCHANT_ID_PCT = {
+    [3011] = 1,
+    [3012] = 2,
+}
+
+-- Known Turtle WoW temporary Vampirism buff spell IDs (verified in tortoise-wow spell_template):
+--   51001: Vampirism 5 (+5%, uses spell_vampirism)
+--   51783: Vampiric Aura (+5%)
+--   44086: Mark of Greymane (+5%)
+--   51697: Felstone (+4%, Warlock)
+local BUFF_SPELL_PCT = {
+    [51001] = 5,
+    [51783] = 5,
+    [44086] = 5,
+    [51697] = 4,
+}
+local BUFF_SPELL_NAME = {
+    [51001] = "Vampirism 5",
+    [51783] = "Vampiric Aura",
+    [44086] = "Mark of Greymane",
+    [51697] = "Felstone",
+}
+local BUFF_SPELL_LIST = { 51001, 51783, 44086, 51697 }
+D.BUFF_SPELL_PCT = BUFF_SPELL_PCT
+
 -- Pure: accessors are injected, so this is WoW-free and offline-testable.
 function D.scan(getLink, setTooltip, readLines, getNampowerSlot)
     local out = {}
     for slot = 1, 19 do
-        local npItemPct, hasEnchant
+        local npItemPct, npEnchantPct, hasUnknownEnchant
         if getNampowerSlot then
-            npItemPct, hasEnchant = getNampowerSlot(slot)
+            npItemPct, npEnchantPct, hasUnknownEnchant = getNampowerSlot(slot)
         end
         if npItemPct and npItemPct > 0 then
             table.insert(out, { slot = slot, percent = npItemPct, kind = "item" })
         end
-        -- Skip tooltip scan if Nampower already identified the item's Vampirism spell and the slot
-        -- carries no permanent enchant. Otherwise scan the tooltip (for enchants, unknown spell IDs,
-        -- or when Nampower item stats are unavailable), skipping "item" matches if already recorded.
-        if not (npItemPct and npItemPct > 0 and not hasEnchant) then
+        if npEnchantPct and npEnchantPct > 0 then
+            table.insert(out, { slot = slot, percent = npEnchantPct, kind = "enchant" })
+        end
+        -- Skip tooltip scan if Nampower already identified the item's Vampirism spell and there is
+        -- no unknown permanent enchant left to inspect.
+        if not (npItemPct and npItemPct > 0 and not hasUnknownEnchant) then
             local link = getLink(slot)
             if link then
                 setTooltip(link)
@@ -53,7 +83,9 @@ function D.scan(getLink, setTooltip, readLines, getNampowerSlot)
                                     table.insert(out, { slot = slot, percent = tonumber(pct), kind = "item" })
                                 end
                             elseif string.find(low, "vampirism", 1, true) then
-                                table.insert(out, { slot = slot, percent = tonumber(pct), kind = "enchant" })
+                                if not (npEnchantPct and npEnchantPct > 0) then
+                                    table.insert(out, { slot = slot, percent = tonumber(pct), kind = "enchant" })
+                                end
                             end
                         end
                     end
@@ -87,8 +119,72 @@ end
 
 -- ---- WoW wiring ------------------------------------------------------------------------------
 
-local sources, epoch, listeners = {}, 0, {}
+local gearSources, activeBuffs, sources, epoch, listeners = {}, {}, {}, 0, {}
+local auraBuf = {}   -- reusable buffer for ClassicAPI v1.24.3 C_UnitAuras.GetPlayerAuraBySpellID
 local tip, pending
+
+local function commitSources()
+    local merged = {}
+    for i = 1, table.getn(gearSources) do
+        table.insert(merged, gearSources[i])
+    end
+    for i = 1, table.getn(BUFF_SPELL_LIST) do
+        local id = BUFF_SPELL_LIST[i]
+        if activeBuffs[id] then
+            table.insert(merged, {
+                slot    = 0,
+                spellId = id,
+                percent = BUFF_SPELL_PCT[id],
+                kind    = "buff",
+                name    = BUFF_SPELL_NAME[id],
+            })
+        end
+    end
+    sources = merged
+    epoch = epoch + 1
+    for i = 1, table.getn(listeners) do listeners[i](sources, epoch) end
+end
+
+-- Snapshot currently active temporary Vampirism buffs on the player (for login /reload).
+-- Returns true if the active buff set changed.
+local function scanBuffs()
+    local found = {}
+    if C_UnitAuras and type(C_UnitAuras.GetPlayerAuraBySpellID) == "function" then
+        for i = 1, table.getn(BUFF_SPELL_LIST) do
+            local id = BUFF_SPELL_LIST[i]
+            local ok, data = pcall(C_UnitAuras.GetPlayerAuraBySpellID, id, auraBuf)
+            if ok and data then found[id] = true end
+        end
+    elseif SUPERWOW_VERSION ~= nil and UnitBuff then
+        for i = 1, 32 do
+            local tex, _, id = UnitBuff("player", i)
+            if not tex then break end
+            if id and BUFF_SPELL_PCT[id] then found[id] = true end
+        end
+    elseif type(GetUnitField) == "function" then
+        local ok, auras = pcall(GetUnitField, "player", "aura")
+        if ok and type(auras) == "table" then
+            for i = 1, table.getn(auras) do
+                local id = auras[i]
+                if id and BUFF_SPELL_PCT[id] then found[id] = true end
+            end
+        end
+    else
+        return false
+    end
+
+    local changed = false
+    for i = 1, table.getn(BUFF_SPELL_LIST) do
+        local id = BUFF_SPELL_LIST[i]
+        local was = activeBuffs[id] and true or false
+        local now = found[id] and true or false
+        if was ~= now then
+            activeBuffs[id] = now or nil
+            changed = true
+        end
+    end
+    return changed
+end
 
 local function ensureTip()
     if tip then return tip end
@@ -139,26 +235,29 @@ local function doScan()
             for s = 1, 19 do
                 local info = eq[s]
                 if info and info.itemId and info.itemId > 0 then
+                    local enchId = info.permanentEnchantId or 0
                     npEquip[s] = {
                         itemId = info.itemId,
-                        hasEnchant = (info.permanentEnchantId and info.permanentEnchantId > 0) and true or false,
+                        enchantPct = ENCHANT_ID_PCT[enchId],
+                        hasUnknownEnchant = (enchId > 0 and not ENCHANT_ID_PCT[enchId]) and true or false,
                     }
                 end
             end
         end
     end
     local function getNampowerSlot(slot)
-        if not npEquip then return nil, false end
+        if not npEquip then return nil, nil, false end
         local info = npEquip[slot]
-        if not info then return nil, false end
+        if not info then return nil, nil, false end
         local ok, spellIds = pcall(GetItemStatsField, info.itemId, "spellID")
+        local itemPct = nil
         if ok and type(spellIds) == "table" then
             for i = 1, table.getn(spellIds) do
                 local pct = ITEM_SPELL_PCT[spellIds[i]]
-                if pct then return pct, info.hasEnchant end
+                if pct then itemPct = pct; break end
             end
         end
-        return nil, info.hasEnchant
+        return itemPct, info.enchantPct, info.hasUnknownEnchant
     end
     local found = D.scan(
         function(slot) return GetInventoryItemLink("player", slot) end,
@@ -206,9 +305,9 @@ local function doScan()
         if retries <= 40 then return false end     -- ~40 * 0.2 s, then accept reality
     end
     retries = 0
-    sources = found
-    epoch = epoch + 1
-    for i = 1, table.getn(listeners) do listeners[i](sources, epoch) end
+    gearSources = found
+    scanBuffs()
+    commitSources()
     return true
 end
 
@@ -269,7 +368,30 @@ if CreateFrame then
 
     f:RegisterEvent("PLAYER_ENTERING_WORLD")
     f:RegisterEvent("UNIT_INVENTORY_CHANGED")
+    f:RegisterEvent("PLAYER_AURAS_CHANGED")
+    if type(GetNampowerVersion) == "function" then
+        f:RegisterEvent("BUFF_ADDED_SELF")
+        f:RegisterEvent("BUFF_REMOVED_SELF")
+    end
     f:SetScript("OnEvent", function()
+        if event == "BUFF_ADDED_SELF" then
+            local id = tonumber(arg3)
+            if id and BUFF_SPELL_PCT[id] and not activeBuffs[id] then
+                activeBuffs[id] = true
+                commitSources()
+            end
+            return
+        elseif event == "BUFF_REMOVED_SELF" then
+            local id = tonumber(arg3)
+            if id and activeBuffs[id] then
+                activeBuffs[id] = nil
+                commitSources()
+            end
+            return
+        elseif event == "PLAYER_AURAS_CHANGED" then
+            if scanBuffs() then commitSources() end
+            return
+        end
         if event == "UNIT_INVENTORY_CHANGED" and arg1 ~= "player" then return end
         if not linksChanged() and event ~= "PLAYER_ENTERING_WORLD" then return end
         scheduleScan()   -- coalesce bursts: parse after 0.2s, zero idle OnUpdate

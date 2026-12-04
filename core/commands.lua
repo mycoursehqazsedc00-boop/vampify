@@ -145,11 +145,19 @@ local function recompute()
     VampifyConst.resetList(sourcePercents)
     VampifyConst.resetList(sourceMeta)
     for i = 1, table.getn(sources) do
-        table.insert(sourcePercents, sources[i].percent)
-        table.insert(sourceMeta, {
-            key   = VampifyAggregate.sourceKey(sources[i].slot, sources[i].kind),
-            label = VampifyAggregate.sourceLabel(sources[i].slot, sources[i].percent),
-        })
+        local s = sources[i]
+        table.insert(sourcePercents, s.percent)
+        if s.kind == "buff" then
+            table.insert(sourceMeta, {
+                key   = "buff:" .. tostring(s.spellId or 0),
+                label = (s.name or "Buff") .. " +" .. tostring(s.percent) .. "%",
+            })
+        else
+            table.insert(sourceMeta, {
+                key   = VampifyAggregate.sourceKey(s.slot, s.kind),
+                label = VampifyAggregate.sourceLabel(s.slot, s.percent),
+            })
+        end
     end
 
     -- Manual overrides exist as a fallback for the day the tooltip wording changes. They add to
@@ -1030,7 +1038,12 @@ local function status()
     print_("version "..VampifyConst.VERSION.."  --  "..n.." detected source(s), "
            ..string.format("%.0f%%", sumPercent * 100).." total, at least "..nSources.." per hit")
     for i = 1, n do
-        print_(string.format("  slot %d: %d%% (%s)", sources[i].slot, sources[i].percent, sources[i].kind))
+        local s = sources[i]
+        if s.kind == "buff" then
+            print_(string.format("  buff: %s (%d%%)", s.name or ("#" .. tostring(s.spellId or 0)), s.percent))
+        else
+            print_(string.format("  slot %d: %d%% (%s)", s.slot, s.percent, s.kind))
+        end
     end
     local cfg = VampifyConfig.getChar()
     if cfg and cfg.manual and table.getn(cfg.manual) > 0 then
@@ -1060,8 +1073,14 @@ local function status()
     if n > 0 and fight.heal > 0 then
         VampifyAggregate.shares(VampifyState, sources, shareBuf)
         for i = 1, table.getn(shareBuf) do
-            print_(string.format("  share slot %d: %.1f HP (%.0f%% of the total)",
-                sources[i].slot, shareBuf[i].heal, shareBuf[i].share * 100))
+            local s = sources[i]
+            if s.kind == "buff" then
+                print_(string.format("  share buff %s: %.1f HP (%.0f%% of the total)",
+                    s.name or ("#" .. tostring(s.spellId or 0)), shareBuf[i].heal, shareBuf[i].share * 100))
+            else
+                print_(string.format("  share slot %d: %.1f HP (%.0f%% of the total)",
+                    s.slot, shareBuf[i].heal, shareBuf[i].share * 100))
+            end
         end
     end
 

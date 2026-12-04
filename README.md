@@ -25,7 +25,7 @@
 ## What Was Added / Improved
 
 - **Added:**
-  - Nampower instant gear-detection fast-path (`GetEquippedItems` + `GetItemStatsField("spellID")` for `45420–45424`), reducing tooltip scans and supporting non-English clients while keeping full tooltip fallback for enchants.
+  - Nampower instant gear & enchant fast-path (`GetEquippedItems` + `GetItemStatsField("spellID")` for `45420–45424` and permanent enchant IDs `3011`/`3012`), plus event-driven temporary Vampirism buff detection (`Vampirism 5` `#51001`, `Vampiric Aura` `#51783`, `Mark of Greymane` `#44086`, `Felstone` `#51697`) via Nampower `BUFF_ADDED_SELF`/`BUFF_REMOVED_SELF` and ClassicAPI `C_UnitAuras.GetPlayerAuraBySpellID(..., buf)` / SuperWoW / Nampower `GetUnitField` fallback.
   - `/vf trace [on|off]` lightweight live per-hit debug trace in chat (no disk writes).
   - `/vf report [say|party|raid|guild|self] [session|last|lifetime]` and a **Report** button on the breakdown panel.
   - **Fade bar out of combat** option (`VampifyDB.fadeOOC`) in `/vf options`.

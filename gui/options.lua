@@ -127,8 +127,14 @@ if CreateFrame then
         local sources, sumPercent, nSources = totals()
         local n = table.getn(sources)
         for i = 1, n do
-            table.insert(infoLines, string.format("Slot %d: %d%% (%s)",
-                sources[i].slot, sources[i].percent, sources[i].kind))
+            local s = sources[i]
+            if s.kind == "buff" then
+                table.insert(infoLines, string.format("Buff: %s (%d%%)",
+                    s.name or ("#" .. tostring(s.spellId or 0)), s.percent))
+            else
+                table.insert(infoLines, string.format("Slot %d: %d%% (%s)",
+                    s.slot, s.percent, s.kind))
+            end
         end
         table.insert(infoLines, string.format("Total: %.0f%% from %d sources", sumPercent * 100, nSources))
         table.insert(infoLines, string.format("Floor: %d HP per hit", nSources))
